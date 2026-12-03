@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.1](https://github.com/KoninMikhail/workhold-durable-work-queue/compare/v1.1.0...v1.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **observability:** keep secret redaction working with sentry-sdk 3 ([3d384fd](https://github.com/KoninMikhail/workhold-durable-work-queue/commit/3d384fd074b936821897d3171ccb3cbeb62168f0))
+* **observability:** keep secret redaction working with sentry-sdk 3 ([cb38fbe](https://github.com/KoninMikhail/workhold-durable-work-queue/commit/cb38fbefe8f41baa8120080c77c66ebb354dfa24))
+
 ## [1.1.0](https://github.com/KoninMikhail/workhold-durable-work-queue/compare/v1.0.4...v1.1.0) (2026-11-24)
 
 
