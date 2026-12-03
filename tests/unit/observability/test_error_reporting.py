@@ -172,6 +172,23 @@ def test_before_send_strips_secrets() -> None:
     assert cleaned.get("extra", {}).get("queue") == "orders"
 
 
+def test_before_send_redacts_nested_secret_keys() -> None:
+    event = {
+        "extra": {
+            "nested": {"claim-token": "claim-secret", "queue": "orders"},
+            "authorization": "Bearer x",
+        },
+        "contexts": {"trace": {"database_url": "postgres://secret"}},
+    }
+
+    cleaned = _before_send(event, {})
+
+    assert cleaned["extra"]["nested"]["claim-token"] == "[Filtered]"
+    assert cleaned["extra"]["nested"]["queue"] == "orders"
+    assert cleaned["extra"]["authorization"] == "[Filtered]"
+    assert cleaned["contexts"]["trace"]["database_url"] == "[Filtered]"
+
+
 def test_init_failure_is_fail_open_name_only(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

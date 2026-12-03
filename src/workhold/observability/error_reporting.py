@@ -14,11 +14,48 @@ from typing import Any
 import sentry_sdk
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.stdlib import StdlibIntegration
-from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 
 from workhold.settings import Secret
 
-_SCRUBBER_DENYLIST: list[str] = list(DEFAULT_DENYLIST) + [
+# Exact key match after lowercasing and turning "-" into "_", same as the
+# sentry-sdk 2 EventScrubber. SDK 3 removed that scrubber.
+_DENYLIST_KEYS: tuple[str, ...] = (
+    "password",
+    "passwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "auth",
+    "credentials",
+    "mysql_pwd",
+    "privatekey",
+    "private_key",
+    "token",
+    "session",
+    "csrftoken",
+    "sessionid",
+    "x_csrftoken",
+    "set_cookie",
+    "cookie",
+    "authorization",
+    "proxy-authorization",
+    "x_api_key",
+    "aiohttp_session",
+    "connect.sid",
+    "csrf_token",
+    "csrf",
+    "_csrf",
+    "_csrf_token",
+    "PHPSESSID",
+    "_session",
+    "symfony",
+    "user_session",
+    "_xsrf",
+    "XSRF-TOKEN",
+    "x_forwarded_for",
+    "x_real_ip",
+    "ip_address",
+    "remote_addr",
     "claim_token",
     "claim-token",
     "x-queue-claim-token",
@@ -28,13 +65,72 @@ _SCRUBBER_DENYLIST: list[str] = list(DEFAULT_DENYLIST) + [
     "event_payload",
     "sentry_dsn",
     "database_url",
-    "authorization",
     "bearer",
-]
+)
+
+_FILTERED = "[Filtered]"
 
 _EXTRA_DROP_KEYS: frozenset[str] = frozenset({"payload", "claim_token", "sentry_dsn"})
 
+# Substring terms for SDK 3 header, cookie, and query scrubbing. The first
+# five restore the old "do not send PII" defaults; the rest are workhold secrets.
+_COLLECTION_TERMS: tuple[str, ...] = (
+    "forwarded",
+    "-ip",
+    "remote-",
+    "via",
+    "-user",
+    "claim_token",
+    "claim-token",
+    "x-queue-claim-token",
+    "payload",
+    "payload_body",
+    "task_payload",
+    "event_payload",
+    "sentry_dsn",
+    "database_url",
+    "bearer",
+)
+
+def _normalize_key(key: str) -> str:
+    return key.lower().replace("-", "_")
+
+
+_DENYLIST: frozenset[str] = frozenset(_normalize_key(key) for key in _DENYLIST_KEYS)
+
 _initialized = False
+
+
+def _scrub(value: object) -> None:
+    if isinstance(value, dict):
+        for key, item in list(value.items()):
+            if isinstance(key, str) and _normalize_key(key) in _DENYLIST:
+                value[key] = _FILTERED
+            else:
+                _scrub(item)
+    elif isinstance(value, list):
+        for item in value:
+            _scrub(item)
+
+
+def _key_collection() -> dict[str, Any]:
+    return {"mode": "denylist", "terms": list(_COLLECTION_TERMS)}
+
+
+def _data_collection() -> dict[str, Any]:
+    return {
+        "user_info": False,
+        "http_bodies": [],
+        "graphql": {"document": False, "variables": False},
+        "gen_ai": {"inputs": False, "outputs": False},
+        "mcp": {"inputs": False, "outputs": False},
+        "database_query_data": False,
+        "queues": False,
+        "stack_frame_variables": False,
+        "http_headers": {"request": _key_collection()},
+        "cookies": _key_collection(),
+        "url_query_params": _key_collection(),
+    }
 
 
 def _before_send(event: dict[str, Any], hint: object) -> dict[str, Any] | None:
@@ -43,6 +139,7 @@ def _before_send(event: dict[str, Any], hint: object) -> dict[str, Any] | None:
     if isinstance(extras, dict):
         for key in _EXTRA_DROP_KEYS:
             extras.pop(key, None)
+    _scrub(event)
     return event
 
 
@@ -89,26 +186,28 @@ def maybe_init_error_reporting(
         return False
 
     try:
-        # Do not pass send_default_pii. sentry-sdk 2.76 deprecates it, and the
-        # unset default is already off. data_collection would disable EventScrubber.
+        # SDK 3 collects more by default and no longer has EventScrubber.
+        # data_collection keeps bodies, SQL, local variables, and user info off.
+        # before_send still drops the request and redacts secret keys.
         sentry_sdk.init(
             dsn=value,
             environment=environment,
             release=release,
             debug=False,
-            include_local_variables=False,
+            attach_stacktrace=False,
             max_request_body_size="never",
             traces_sample_rate=None,
             auto_session_tracking=False,
             auto_enabling_integrations=False,
             disabled_integrations=[StdlibIntegration],
             integrations=[
-                LoggingIntegration(level=None, event_level=logging.ERROR),
+                LoggingIntegration(
+                    level=None,
+                    event_level=logging.ERROR,
+                    breadcrumb_level=None,
+                ),
             ],
-            event_scrubber=EventScrubber(
-                denylist=_SCRUBBER_DENYLIST,
-                recursive=True,
-            ),
+            data_collection=_data_collection(),
             before_send=_before_send,
             before_breadcrumb=_before_breadcrumb,
             transport=transport,
